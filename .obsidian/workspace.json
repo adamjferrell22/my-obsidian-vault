@@ -190,5 +190,8 @@
     }
   },
   "active": "51a51ba38085c83d",
-  "lastOpenFiles": []
+  "lastOpenFiles": [
+    "scripts/sync_health.py",
+    "scripts"
+  ]
 }
