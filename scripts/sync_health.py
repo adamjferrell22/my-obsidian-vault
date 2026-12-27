@@ -2,6 +2,9 @@ import datetime
 import json
 import os
 from zoneinfo import ZoneInfo
+
+import requests
+from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 
@@ -10,13 +13,19 @@ TOKEN_INFO = json.loads(os.environ["GOOGLE_TOKEN_JSON"])
 LOCAL_TZ = ZoneInfo("America/Denver")
 
 creds = Credentials.from_authorized_user_info(TOKEN_INFO)
-sheets = build("sheets", "v4", credentials=creds)
-fitness = build("fitness", "v1", credentials=creds)
+if not creds.valid and creds.refresh_token:
+    creds.refresh(Request())
 
-# Target yesterday in Mountain Time (00:00:00 to 23:59:59)
+headers = {"Authorization": f"Bearer {creds.token}"}
+BASE_URL = "https://health.googleapis.com/v4/users/me/dataTypes"
+
+sheets = build("sheets", "v4", credentials=creds)
+
+# Target yesterday in Mountain Time
 now_local = datetime.datetime.now(LOCAL_TZ)
 target_date_obj = (now_local - datetime.timedelta(days=1)).date()
 target_date = target_date_obj.isoformat()
+next_date = (target_date_obj + datetime.timedelta(days=1)).isoformat()
 
 start_dt = datetime.datetime.combine(
     target_date_obj, datetime.time.min, tzinfo=LOCAL_TZ
@@ -25,93 +34,111 @@ end_dt = datetime.datetime.combine(
     target_date_obj, datetime.time.max, tzinfo=LOCAL_TZ
 )
 
-start_ms = int(start_dt.timestamp() * 1000)
-end_ms = int(end_dt.timestamp() * 1000)
+
+def list_points(data_type, filter_expr):
+    url = f"{BASE_URL}/{data_type}/dataPoints"
+    try:
+        r = requests.get(
+            url, headers=headers, params={"filter": filter_expr}, timeout=30
+        )
+        r.raise_for_status()
+        return r.json().get("dataPoints", [])
+    except Exception as e:
+        print(f"Could not fetch {data_type}: {e}")
+        return []
 
 
-def get_daily_aggregate(data_type_name):
-  body = {
-      "aggregateBy": [{"dataTypeName": data_type_name}],
-      "bucketByTime": {"durationMillis": end_ms - start_ms},
-      "startTimeMillis": start_ms,
-      "endTimeMillis": end_ms,
-  }
-  try:
-    res = (
-        fitness.users()
-        .dataset()
-        .aggregate(userId="me", body=body)
-        .execute()
+def daily_sum(data_type, field_prefix, value_key):
+    start_iso = start_dt.astimezone(datetime.timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
     )
-    return res.get("bucket", [])
-  except Exception as e:
-    print(f"Could not fetch {data_type_name}: {e}")
-    return []
+    end_iso = end_dt.astimezone(datetime.timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
+    f = (
+        f'{field_prefix}.interval.start_time >= "{start_iso}" '
+        f'AND {field_prefix}.interval.start_time < "{end_iso}"'
+    )
+    points = list_points(data_type, f)
+    total = 0
+    found = False
+    for pt in points:
+        payload = pt.get(field_prefix, {})
+        val = payload.get(value_key)
+        if val is not None:
+            total += int(val)
+            found = True
+    return total if found else ""
 
 
-# 1. Steps
-steps = ""
-for b in get_daily_aggregate("com.google.step_count.delta"):
-  for ds in b.get("dataset", []):
-    for pt in ds.get("point", []):
-      steps = pt["value"][0].get("intVal", steps)
+# 1. Steps & Active Zone Minutes
+steps = daily_sum("steps", "steps", "count")
+active_zone_mins = daily_sum(
+    "active-zone-minutes", "activeZoneMinutes", "activeZoneMinutes"
+)
 
-# 2. Active minutes (Active Zone Minutes equivalent in Fit)
-active_zone_mins = ""
-for b in get_daily_aggregate("com.google.active_minutes"):
-  for ds in b.get("dataset", []):
-    for pt in ds.get("point", []):
-      active_zone_mins = pt["value"][0].get("intVal", active_zone_mins)
-
-# 3. Resting Heart Rate (bpm)
+# 2. Daily Resting Heart Rate
 resting_hr = ""
-for b in get_daily_aggregate("com.google.heart_rate.bpm"):
-  for ds in b.get("dataset", []):
-    for pt in ds.get("point", []):
-      # value[0] = avg, value[1] = max, value[2] = min
-      if len(pt["value"]) >= 3 and "fpVal" in pt["value"][2]:
-        resting_hr = round(pt["value"][2]["fpVal"])
+rhr_pts = list_points(
+    "daily-resting-heart-rate",
+    f'daily_resting_heart_rate.date = "{target_date}"',
+)
+if rhr_pts:
+    rhr_data = rhr_pts[0].get("dailyRestingHeartRate", {})
+    resting_hr = rhr_data.get("beatsPerMinute", "")
 
-# 4. Sleep duration & wake time (uses Fit sleep sessions ending on target_date)
+# 3. Daily HRV (ms)
+hrv_ms = ""
+hrv_pts = list_points(
+    "daily-heart-rate-variability",
+    f'daily_heart_rate_variability.date = "{target_date}"',
+)
+if hrv_pts:
+    hrv_data = hrv_pts[0].get("dailyHeartRateVariability", {})
+    hrv_ms = hrv_data.get("averageHeartRateVariabilityMilliseconds", "")
+
+# 4. Sleep duration & wake time (sleep sessions ending on yesterday)
 wake_time_mins = ""
 sleep_hours = ""
 sleep_score = ""
-hrv_ms = ""
-
-try:
-  sessions_res = (
-      fitness.users()
-      .sessions()
-      .list(
-          userId="me",
-          startTime=start_dt.isoformat(),
-          endTime=end_dt.isoformat(),
-          activityType=72,  # 72 = Sleep
-      )
-      .execute()
-  )
-  sessions = sessions_res.get("session", [])
-  if sessions:
-    total_ms = sum(
-        int(s["endTimeMillis"]) - int(s["startTimeMillis"]) for s in sessions
-    )
-    sleep_hours = round(total_ms / (1000 * 60 * 60), 2)
-
-    latest_end_ms = max(int(s["endTimeMillis"]) for s in sessions)
-    wake_dt = datetime.datetime.fromtimestamp(
-        latest_end_ms / 1000, tz=LOCAL_TZ
-    )
-    wake_time_mins = wake_dt.hour * 60 + wake_dt.minute
-except Exception as e:
-  print(f"Could not fetch sleep sessions: {e}")
+start_iso = start_dt.astimezone(datetime.timezone.utc).strftime(
+    "%Y-%m-%dT%H:%M:%SZ"
+)
+end_iso = end_dt.astimezone(datetime.timezone.utc).strftime(
+    "%Y-%m-%dT%H:%M:%SZ"
+)
+sleep_pts = list_points(
+    "sleep",
+    f'sleep.interval.end_time >= "{start_iso}" '
+    f'AND sleep.interval.end_time < "{end_iso}"',
+)
+if sleep_pts:
+    total_mins = 0
+    latest_end = None
+    for s in sleep_pts:
+        sl = s.get("sleep", {})
+        summary = sl.get("summary", {})
+        total_mins += int(summary.get("minutesAsleep", 0))
+        end_str = sl.get("interval", {}).get("endTime")
+        if end_str:
+            dt_end = datetime.datetime.fromisoformat(
+                end_str.replace("Z", "+00:00")
+            )
+            if latest_end is None or dt_end > latest_end:
+                latest_end = dt_end
+    if total_mins > 0:
+        sleep_hours = round(total_mins / 60, 2)
+    if latest_end:
+        wake_local = latest_end.astimezone(LOCAL_TZ)
+        wake_time_mins = wake_local.hour * 60 + wake_local.minute
 
 print(
     f"Fetched for {target_date}: wake_mins={wake_time_mins}, "
-    f"sleep_hrs={sleep_hours}, rhr={resting_hr}, steps={steps}, "
-    f"active_mins={active_zone_mins}"
+    f"sleep_hrs={sleep_hours}, rhr={resting_hr}, hrv={hrv_ms}, "
+    f"steps={steps}, active_mins={active_zone_mins}"
 )
 
-# 5. Find the matching date row in Daily_Log!A:A
+# 5. Match date row in Daily_Log!A:A and write E:K
 res = (
     sheets.spreadsheets()
     .values()
@@ -122,30 +149,29 @@ rows = res.get("values", [])
 
 row_num = None
 for i, row in enumerate(rows, start=1):
-  if row and row[0] == target_date:
-    row_num = i
-    break
+    if row and row[0] == target_date:
+        row_num = i
+        break
 
-# 6. Write Columns E through K
 if row_num:
-  update_range = f"Daily_Log!E{row_num}:K{row_num}"
-  body = {
-      "values": [[
-          wake_time_mins,
-          sleep_hours,
-          sleep_score,
-          resting_hr,
-          hrv_ms,
-          steps,
-          active_zone_mins,
-      ]]
-  }
-  sheets.spreadsheets().values().update(
-      spreadsheetId=SHEET_ID,
-      range=update_range,
-      valueInputOption="USER_ENTERED",
-      body=body,
-  ).execute()
-  print(f"Updated health metrics for {target_date} at row {row_num}")
+    update_range = f"Daily_Log!E{row_num}:K{row_num}"
+    body = {
+        "values": [[
+            wake_time_mins,
+            sleep_hours,
+            sleep_score,
+            resting_hr,
+            hrv_ms,
+            steps,
+            active_zone_mins,
+        ]]
+    }
+    sheets.spreadsheets().values().update(
+        spreadsheetId=SHEET_ID,
+        range=update_range,
+        valueInputOption="USER_ENTERED",
+        body=body,
+    ).execute()
+    print(f"Updated health metrics for {target_date} at row {row_num}")
 else:
-  print(f"No row found for {target_date} yet.")
+    print(f"No row found for {target_date} yet.")
