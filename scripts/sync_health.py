@@ -89,6 +89,7 @@ rhr_pts = list_points(
     "daily-resting-heart-rate",
     f'daily_resting_heart_rate.date = "{target_date}"',
 )
+print("DEBUG RHR:", rhr_pts)
 if rhr_pts:
     rhr_data = rhr_pts[0].get("dailyRestingHeartRate", {})
     resting_hr = rhr_data.get("beatsPerMinute", "")
@@ -99,6 +100,7 @@ hrv_pts = list_points(
     "daily-heart-rate-variability",
     f'daily_heart_rate_variability.date = "{target_date}"',
 )
+print("DEBUG HRV:", hrv_pts)
 if hrv_pts:
     hrv_data = hrv_pts[0].get("dailyHeartRateVariability", {})
     hrv_ms = hrv_data.get("averageHeartRateVariabilityMilliseconds", "")
