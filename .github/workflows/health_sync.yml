@@ -16,5 +16,6 @@ jobs:
       - run: pip install google-auth google-api-python-client requests
       - env:
           GOOGLE_TOKEN_JSON: ${{ secrets.GOOGLE_TOKEN_JSON }}
+          GOOGLE_SHEETS_TOKEN_JSON: ${{ secrets.GOOGLE_SHEETS_TOKEN_JSON }}
           SHEET_ID: ${{ secrets.SHEET_ID }}
         run: python scripts/sync_health.py
