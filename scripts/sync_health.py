@@ -80,14 +80,15 @@ def daily_sum(data_type, field_prefix, value_key):
 # 1. Steps & Active Zone Minutes
 steps = daily_sum("steps", "steps", "count")
 active_zone_mins = daily_sum(
-    "active-zone-minutes", "activeZoneMinutes", "activeZoneMinutes"
+    "active-zone-minutes", "active_zone_minutes", "activeZoneMinutes"
 )
 
 # 2. Daily Resting Heart Rate
 resting_hr = ""
 rhr_pts = list_points(
     "daily-resting-heart-rate",
-    f'daily_resting_heart_rate.date = "{target_date}"',
+    f'daily_resting_heart_rate.date >= "{target_date}" '
+    f'AND daily_resting_heart_rate.date < "{next_date}"',
 )
 print("DEBUG RHR:", rhr_pts)
 if rhr_pts:
@@ -98,7 +99,8 @@ if rhr_pts:
 hrv_ms = ""
 hrv_pts = list_points(
     "daily-heart-rate-variability",
-    f'daily_heart_rate_variability.date = "{target_date}"',
+    f'daily_heart_rate_variability.date >= "{target_date}" '
+    f'AND daily_heart_rate_variability.date < "{next_date}"',
 )
 print("DEBUG HRV:", hrv_pts)
 if hrv_pts:
