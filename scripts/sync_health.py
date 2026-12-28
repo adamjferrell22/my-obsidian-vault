@@ -79,10 +79,35 @@ def daily_sum(data_type, field_prefix, value_key):
 
 # 1. Steps & Active Zone Minutes
 steps = daily_sum("steps", "steps", "count")
-active_zone_mins = daily_sum(
-    "active-zone-minutes", "active_zone_minutes", "activeZoneMinutes"
+# Active Zone Minutes
+start_iso = start_dt.astimezone(datetime.timezone.utc).strftime(
+    "%Y-%m-%dT%H:%M:%SZ"
 )
+end_iso = end_dt.astimezone(datetime.timezone.utc).strftime(
+    "%Y-%m-%dT%H:%M:%SZ"
+)
+azm_pts = list_points(
+    "active-zone-minutes",
+    f'active_zone_minutes.interval.start_time >= "{start_iso}" '
+    f'AND active_zone_minutes.interval.start_time < "{end_iso}"',
+)
+print("DEBUG AZM:", azm_pts[:2])
 
+active_zone_mins = ""
+if azm_pts:
+    total_azm = 0
+    for pt in azm_pts:
+        azm_data = pt.get("activeZoneMinutes", {})
+        val = (
+            azm_data.get("activeZoneMinutes")
+            or azm_data.get("count")
+            or azm_data.get("minutes")
+            or 0
+        )
+        total_azm += int(val)
+    if total_azm > 0:
+        active_zone_mins = total_azm
+        
 # 2. Daily Resting Heart Rate
 resting_hr = ""
 rhr_pts = list_points(
