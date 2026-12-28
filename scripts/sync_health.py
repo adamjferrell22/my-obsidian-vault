@@ -9,17 +9,22 @@ from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 
 SHEET_ID = os.environ["SHEET_ID"]
-TOKEN_INFO = json.loads(os.environ["GOOGLE_TOKEN_JSON"])
+HEALTH_TOKEN_INFO = json.loads(os.environ["GOOGLE_TOKEN_JSON"])
+SHEETS_TOKEN_INFO = json.loads(os.environ["GOOGLE_SHEETS_TOKEN_JSON"])
 LOCAL_TZ = ZoneInfo("America/Denver")
 
-creds = Credentials.from_authorized_user_info(TOKEN_INFO)
-if not creds.valid and creds.refresh_token:
-    creds.refresh(Request())
+health_creds = Credentials.from_authorized_user_info(HEALTH_TOKEN_INFO)
+if not health_creds.valid and health_creds.refresh_token:
+    health_creds.refresh(Request())
 
-headers = {"Authorization": f"Bearer {creds.token}"}
+sheets_creds = Credentials.from_authorized_user_info(SHEETS_TOKEN_INFO)
+if not sheets_creds.valid and sheets_creds.refresh_token:
+    sheets_creds.refresh(Request())
+
+headers = {"Authorization": f"Bearer {health_creds.token}"}
 BASE_URL = "https://health.googleapis.com/v4/users/me/dataTypes"
 
-sheets = build("sheets", "v4", credentials=creds)
+sheets = build("sheets", "v4", credentials=sheets_creds)
 
 # Target yesterday in Mountain Time
 now_local = datetime.datetime.now(LOCAL_TZ)
