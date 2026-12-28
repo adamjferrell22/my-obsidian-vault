@@ -44,7 +44,8 @@ def list_points(data_type, filter_expr):
         r.raise_for_status()
         return r.json().get("dataPoints", [])
     except Exception as e:
-        print(f"Could not fetch {data_type}: {e}")
+        details = r.text if "r" in locals() else ""
+        print(f"Could not fetch {data_type}: {e} | {details}")
         return []
 
 
